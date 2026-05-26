@@ -1,3 +1,4 @@
+import argparse
 import os
 import sys
 import poplib
@@ -24,38 +25,98 @@ from mcp.server.fastmcp import FastMCP
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
 
 
-load_dotenv()
+def parse_args():
+    """Parse command-line args. CLI values override env/.env for the same key."""
+    parser = argparse.ArgumentParser(
+        description="MCP Email Server — POP3/SMTP email operations for LLMs.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""\
+Examples:
+  # Run with env vars / .env file:
+  uv run main.py
+
+  # Run with CLI arguments:
+  uv run main.py --email-user you@example.com --email-pass yourpassword \\
+      --pop3-server pop.example.com --smtp-server smtp.example.com
+
+  # Use direct SSL for SMTP (port 465):
+  uv run main.py --email-user you@example.com --email-pass yourpassword \\
+      --pop3-server pop.example.com --smtp-server smtp.example.com --smtp-use-ssl
+""",
+    )
+    parser.add_argument("--email-user", dest="email_user", help="Email address / username. Env: EMAIL_USER")
+    parser.add_argument("--email-pass", dest="email_pass", help="Email password or app password. Env: EMAIL_PASS")
+    parser.add_argument("--pop3-server", dest="pop3_server", help="POP3 server hostname. Env: POP3_SERVER")
+    parser.add_argument("--pop3-port", dest="pop3_port", type=int, help="POP3 port. Env: POP3_PORT (default: 995)")
+    parser.add_argument("--smtp-server", dest="smtp_server", help="SMTP server hostname. Env: SMTP_SERVER")
+    parser.add_argument("--smtp-port", dest="smtp_port", type=int, help="SMTP port. Env: SMTP_PORT (default: 587 or 465)")
+    parser.add_argument("--smtp-use-ssl", dest="smtp_use_ssl", action="store_true", default=None,
+                        help="Use SMTP_SSL (port 465) instead of STARTTLS. Env: SMTP_USE_SSL")
+    parser.add_argument("--log-level", dest="log_level", default=None,
+                        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+                        help="Logging level. Default: INFO")
+    # Only parse known args so MCP stdio doesn't break on unrelated flags
+    args, _ = parser.parse_known_args()
+    return args
 
 
-def get_str_env_var(name: str, default: Optional[str] = None) -> Optional[str]:
-    value = os.getenv(name)
-    return value if value is not None else default
+def load_config(args):
+    """Load config from .env, then override with CLI args if provided."""
+    load_dotenv()
 
-def get_int_env_var(name: str, default: int) -> int:
-    value = os.getenv(name)
-    if value is not None and value.isdigit():
-        return int(value)
-    return default
+    def pick(cli_val, env_name, default=None):
+        if cli_val is not None:
+            return cli_val
+        v = os.getenv(env_name)
+        return v if v is not None else default
 
-def get_bool_env_var(name: str, default: bool = False) -> bool:
-    value = os.getenv(name, str(default)).lower()
-    return value in ('true', '1', 'yes', 'y', 'on')
+    email_user = pick(args.email_user, "EMAIL_USER")
+    email_pass = pick(args.email_pass, "EMAIL_PASS")
+    pop3_server = pick(args.pop3_server, "POP3_SERVER")
+    pop3_port = pick(args.pop3_port, "POP3_PORT", 995)
+    smtp_server = pick(args.smtp_server, "SMTP_SERVER")
+    smtp_use_ssl = pick(args.smtp_use_ssl, "SMTP_USE_SSL", False)
+    smtp_port = pick(args.smtp_port, "SMTP_PORT", 465 if smtp_use_ssl else 587)
+
+    # Normalize types
+    pop3_port = int(pop3_port)
+    smtp_port = int(smtp_port)
+    if isinstance(smtp_use_ssl, str):
+        smtp_use_ssl = smtp_use_ssl.lower() in ("true", "1", "yes", "y", "on")
+
+    return {
+        "EMAIL_USER": email_user,
+        "EMAIL_PASS": email_pass,
+        "POP3_SERVER": pop3_server,
+        "POP3_PORT": pop3_port,
+        "SMTP_SERVER": smtp_server,
+        "SMTP_PORT": smtp_port,
+        "SMTP_USE_SSL": smtp_use_ssl,
+        "LOG_LEVEL": args.log_level or os.getenv("LOG_LEVEL", "INFO"),
+    }
 
 
-EMAIL_USER = get_str_env_var("EMAIL_USER")
-EMAIL_PASS = get_str_env_var("EMAIL_PASS")
-POP3_SERVER = get_str_env_var("POP3_SERVER")
-POP3_PORT = get_int_env_var("POP3_PORT", 995)
-SMTP_SERVER = get_str_env_var("SMTP_SERVER")
-SMTP_USE_SSL = get_bool_env_var("SMTP_USE_SSL", False)
-SMTP_PORT_DEFAULT = 465 if SMTP_USE_SSL else 587
-SMTP_PORT = get_int_env_var("SMTP_PORT", SMTP_PORT_DEFAULT)
+cli_args = parse_args()
+_config = load_config(cli_args)
 
+EMAIL_USER = _config["EMAIL_USER"]
+EMAIL_PASS = _config["EMAIL_PASS"]
+POP3_SERVER = _config["POP3_SERVER"]
+POP3_PORT = _config["POP3_PORT"]
+SMTP_SERVER = _config["SMTP_SERVER"]
+SMTP_USE_SSL = _config["SMTP_USE_SSL"]
+SMTP_PORT = _config["SMTP_PORT"]
+
+if _config["LOG_LEVEL"]:
+    logging.getLogger().setLevel(_config["LOG_LEVEL"])
 
 if not all([EMAIL_USER, EMAIL_PASS, POP3_SERVER, SMTP_SERVER]):
-    error_msg = "CRITICAL: Missing required environment variables (EMAIL_USER, EMAIL_PASS, POP3_SERVER, SMTP_SERVER). Server cannot start."
-    logging.error(error_msg)
-    sys.exit(error_msg)
+    logging.error(
+        "Missing required config. Provide via .env file or CLI args:\n"
+        "  --email-user, --email-pass, --pop3-server, --smtp-server\n"
+        "  Or set EMAIL_USER, EMAIL_PASS, POP3_SERVER, SMTP_SERVER env vars."
+    )
+    sys.exit(1)
 
 
 def connect_pop3() -> poplib.POP3_SSL:
@@ -547,6 +608,7 @@ def sendHtmlEmail(toAddresses: List[str], subject: str, body: str, attachments: 
 
 if __name__ == "__main__":
     logging.info(f"Starting MCP Email Server (FastMCP) '{mcp.name}'...")
+    logging.info(f"  POP3: {POP3_SERVER}:{POP3_PORT}  SMTP: {SMTP_SERVER}:{POP3_PORT} (SSL={SMTP_USE_SSL})")
     mcp.run(transport='stdio')
     logging.info("MCP Email Server stopped.")
 
@@ -554,4 +616,5 @@ if __name__ == "__main__":
 def main():
     """Entry point for uvx / command-line execution."""
     logging.info(f"Starting MCP Email Server (FastMCP) '{mcp.name}'...")
+    logging.info(f"  POP3: {POP3_SERVER}:{POP3_PORT}  SMTP: {SMTP_SERVER}:{SMTP_PORT} (SSL={SMTP_USE_SSL})")
     mcp.run(transport='stdio')
