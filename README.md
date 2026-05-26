@@ -192,7 +192,7 @@ deleteEmailsById(ids=[1, 2, 3])
 
 ### `sendTextEmail(toAddresses, subject, body, attachments=None)`
 
-Send a plain text email. Sender auto-set to `EMAIL_USER`. Supports file attachments.
+Send a plain text email. Sender auto-set to `EMAIL_USER`. Attachments: list of local file paths like `["/tmp/file.pdf"]`.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
@@ -216,7 +216,7 @@ sendTextEmail(
 
 ### `sendHtmlEmail(toAddresses, subject, body, attachments=None)`
 
-Send an HTML email. Sender auto-set to `EMAIL_USER`. Supports file attachments.
+Send an HTML email. Sender auto-set to `EMAIL_USER`. Attachments: list of local file paths like `["/tmp/file.png"]`.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|

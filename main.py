@@ -499,7 +499,7 @@ def deleteEmailsById(ids: List[int]) -> Dict[str, Any]:
                 logging.warning(f"Error closing POP3 connection (deletion might be incomplete): {e}")
 
 
-@mcp.tool(description="Send a plain text email. Sender auto-set to EMAIL_USER. Supports file attachments.")
+@mcp.tool(description="Send a plain text email. Sender auto-set to EMAIL_USER. Attachments: list of local file paths like ['/tmp/file.pdf'].")
 def sendTextEmail(toAddresses: List[str], subject: str, body: str, attachments: Optional[List[str]] = None) -> Dict[str, str]:
     """Send a plain text email.
 
@@ -552,7 +552,7 @@ def sendTextEmail(toAddresses: List[str], subject: str, body: str, attachments: 
                  logging.warning(f"Error closing SMTP connection after sendTextEmail: {e}")
 
 
-@mcp.tool(description="Send an HTML email. Sender auto-set to EMAIL_USER. Supports file attachments.")
+@mcp.tool(description="Send an HTML email. Sender auto-set to EMAIL_USER. Attachments: list of local file paths like ['/tmp/file.png'].")
 def sendHtmlEmail(toAddresses: List[str], subject: str, body: str, attachments: Optional[List[str]] = None) -> Dict[str, str]:
     """Send an HTML email.
 
