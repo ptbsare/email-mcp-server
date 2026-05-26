@@ -16,9 +16,19 @@ That's it. The server starts immediately. On first run, uvx caches the package; 
 
 The server reads configuration from environment variables or a `.env` file:
 
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `EMAIL_USER` | ✅ | — | Your email address (e.g. `you@example.com`) |
+| `EMAIL_PASS` | ✅ | — | Your email password or app password |
+| `POP3_SERVER` | ✅ | — | POP3 server hostname (e.g. `pop.gmail.com`) |
+| `POP3_PORT` | | `995` | POP3 SSL port |
+| `SMTP_SERVER` | ✅ | — | SMTP server hostname (e.g. `smtp.gmail.com`) |
+| `SMTP_PORT` | | `587` | SMTP port (auto-set to `465` if `SMTP_USE_SSL=true`) |
+| `SMTP_USE_SSL` | | `false` | Set to `true` for direct SSL (port 465); `false` for STARTTLS (port 587) |
+
 ```dotenv
-EMAIL_USER=YourEmailUsername@example.com
-EMAIL_PASS=YourEmailAppPasswordOrRegularPassword
+EMAIL_USER=you@example.com
+EMAIL_PASS=your-app-password
 POP3_SERVER=pop.example.com
 POP3_PORT=995
 SMTP_SERVER=smtp.example.com
@@ -56,48 +66,197 @@ Add the following to your Claude Desktop config file:
 
 ## Features
 
-- **Poll Emails:** List inbox email headers (`pollEmails`)
-- **Fetch Full Emails:** Get complete email content by ID (`getEmailsById`)
+- **Poll Emails:** List inbox email headers with configurable limit (`pollEmails`)
+- **Fetch Full Emails:** Get complete email content by ID, with automatic attachment extraction (`getEmailsById`)
 - **Delete Emails:** Remove emails by ID (`deleteEmailsById`)
-- **Send Emails:** Send plain text (`sendTextEmail`) or HTML (`sendHtmlEmail`) emails
+- **Send Emails:** Send plain text (`sendTextEmail`) or HTML (`sendHtmlEmail`) emails with optional file attachments
 - **Secure Connections:** POP3 over SSL (port 995), SMTP with STARTTLS (port 587) or direct SSL (port 465)
+- **Attachment Support:** Send local files as attachments; received attachments are auto-saved to `/tmp/email_mcp_attachments/<email_id>/`
 
 ## Tools
 
-### `pollEmails()`
+### `pollEmails(limit=50)`
 
-Returns headers for all emails in the inbox.
+Poll the inbox for recent email headers. Does NOT download full email bodies — just metadata. Returns newest emails first.
 
-**Inputs:** None
-**Returns:** `list[dict]` — Each dict contains `id`, `Subject`, `From`, `Date`, `Message-ID`
+**Parameters:**
 
-### `getEmailsById(ids: list[int])`
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `limit` | `int` | No | `50` | Maximum number of recent emails to return (newest first) |
 
-Fetches full email content (headers + body) for given IDs.
+**Returns:** `list[dict]` — Each dict contains:
 
-**Inputs:** `ids` — List of email IDs from `pollEmails()`
-**Returns:** `list[dict]` — Each dict contains `id`, `headers`, `body`
+| Key | Type | Description |
+|---|---|---|
+| `id` | `int` | Server-assigned email ID (1-based) |
+| `Subject` | `str` | Decoded email subject line |
+| `From` | `str` | Decoded sender address |
+| `Date` | `str` | Date string from the email header |
+| `Message-ID` | `str` | Unique global message identifier |
 
-### `deleteEmailsById(ids: list[int])`
+**Examples:**
 
-Marks emails for deletion. Deletion is committed when the POP3 connection closes.
+```python
+# Get the 10 most recent emails
+pollEmails(limit=10)
 
-**Inputs:** `ids` — List of email IDs to delete
-**Returns:** `{"deleted": [int], "failed": {id: error_msg}}`
+# Get the default (50) most recent emails
+pollEmails()
+```
 
-### `sendTextEmail(fromAddress, toAddresses, subject, body)`
+---
 
-Sends a plain text email.
+### `getEmailsById(ids)`
 
-**Inputs:** sender, recipients list, subject, plain text body
-**Returns:** `{"status": "success"}`
+Fetch the full content of one or more emails by their server IDs (obtained from `pollEmails`). Returns headers, body text, and automatically extracts any attachments.
 
-### `sendHtmlEmail(fromAddress, toAddresses, subject, body)`
+**⚠️ IMPORTANT:** Always call `pollEmails` first to get valid IDs. POP3 IDs are session-specific and may change between connections.
 
-Sends an HTML email.
+**Parameters:**
 
-**Inputs:** sender, recipients list, subject, HTML body
-**Returns:** `{"status": "success"}`
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `ids` | `list[int]` | ✅ | List of 1-based integer email IDs to fetch. Duplicates are auto-deduplicated. |
+
+**Returns:** `list[dict]` — Each dict contains:
+
+| Key | Type | Description |
+|---|---|---|
+| `id` | `int` | The requested email ID |
+| `headers` | `dict` | Decoded headers: `Subject`, `From`, `To`, `Cc`, `Date`, `Content-Type`, `Message-ID` |
+| `body` | `str` | Email body (HTML if available, otherwise plain text) |
+| `attachments` | `list[dict]` | *(optional)* Present only if the email has attachments (see below) |
+| `error` | `str` | *(optional)* Error message if this specific ID failed |
+
+Each attachment dict contains:
+
+| Key | Type | Description |
+|---|---|---|
+| `filename` | `str` | Original attachment filename |
+| `local_path` | `str` | Local file path where the attachment was saved |
+| `size` | `int` | File size in bytes |
+| `content_type` | `str` | MIME type of the attachment |
+
+Attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`.
+
+**Examples:**
+
+```python
+# Fetch a single email
+getEmailsById(ids=[1])
+
+# Fetch multiple emails at once
+getEmailsById(ids=[1, 3, 5])
+```
+
+---
+
+### `deleteEmailsById(ids)`
+
+Permanently delete one or more emails from the server by their IDs. **Use with caution — deletion is irreversible.**
+
+**⚠️ IMPORTANT:** Always call `pollEmails` first to get valid IDs. POP3 IDs are session-specific.
+
+**Parameters:**
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `ids` | `list[int]` | ✅ | List of 1-based integer email IDs to delete. Duplicates are auto-deduplicated. Invalid or out-of-range IDs are reported in the `failed` result. |
+
+**Returns:** `dict` with:
+
+| Key | Type | Description |
+|---|---|---|
+| `deleted` | `list[int]` | IDs successfully marked for deletion |
+| `failed` | `dict[str, str]` | Map of ID (as string) to error message for IDs that couldn't be deleted |
+
+**Examples:**
+
+```python
+# Delete a single email
+deleteEmailsById(ids=[5])
+
+# Delete multiple emails
+deleteEmailsById(ids=[1, 2, 3])
+
+# Result example:
+# {"deleted": [1, 3], "failed": {"2": "Invalid or out-of-range ID (2). Max ID: 1"}}
+```
+
+---
+
+### `sendTextEmail(toAddresses, subject, body, attachments=None)`
+
+Send a plain text email to one or more recipients. Optionally attach local files. The sender (From) is automatically set to the configured `EMAIL_USER` — you do NOT need to specify it.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `toAddresses` | `list[str]` | ✅ | — | One or more recipient email addresses. Example: `["alice@example.com"]` or `["alice@example.com", "bob@example.com"]` |
+| `subject` | `str` | ✅ | — | Email subject line. Example: `"Meeting notes from today"` |
+| `body` | `str` | ✅ | — | Plain text email body. Example: `"Hi Alice, here are the notes..."` |
+| `attachments` | `list[str]` | No | `None` | Local file paths to attach. Each path must exist on the server's filesystem. Example: `["/tmp/report.pdf", "/tmp/data.csv"]` |
+
+**Returns:** `{"status": "success"}` on successful send.
+
+**Examples:**
+
+```python
+# Simple text email to one person
+sendTextEmail(
+    toAddresses=["alice@example.com"],
+    subject="Hello",
+    body="Hi Alice, just checking in."
+)
+
+# Email with multiple recipients and attachments
+sendTextEmail(
+    toAddresses=["alice@example.com", "bob@example.com"],
+    subject="Report + Data",
+    body="Please find the attached files.",
+    attachments=["/tmp/report.pdf", "/tmp/data.csv"]
+)
+```
+
+---
+
+### `sendHtmlEmail(toAddresses, subject, body, attachments=None)`
+
+Send an HTML-formatted email to one or more recipients. Optionally attach local files. The sender (From) is automatically set to the configured `EMAIL_USER` — you do NOT need to specify it.
+
+**Parameters:**
+
+| Parameter | Type | Required | Default | Description |
+|---|---|---|---|---|
+| `toAddresses` | `list[str]` | ✅ | — | One or more recipient email addresses. Example: `["alice@example.com"]` |
+| `subject` | `str` | ✅ | — | Email subject line. Example: `"Weekly Newsletter"` |
+| `body` | `str` | ✅ | — | HTML content for the email body. Can include standard HTML tags. Example: `"<h1>Report</h1><p>Sales are <b>up 20%</b>.</p>"` |
+| `attachments` | `list[str]` | No | `None` | Local file paths to attach. Example: `["/tmp/chart.png", "/tmp/data.xlsx"]` |
+
+**Returns:** `{"status": "success"}` on successful send.
+
+**Examples:**
+
+```python
+# Simple HTML email
+sendHtmlEmail(
+    toAddresses=["alice@example.com"],
+    subject="Weekly Report",
+    body="<h1>Report</h1><p>Sales are <b>up 20%</b> this week.</p>"
+)
+
+# HTML email with image attachment
+sendHtmlEmail(
+    toAddresses=["team@example.com"],
+    subject="Dashboard",
+    body="<p>See attached dashboard screenshot.</p>",
+    attachments=["/tmp/dashboard.png"]
+)
+```
+
+---
 
 ## Development Setup
 
@@ -135,15 +294,17 @@ Sends an HTML email.
 
 - **App Passwords:** If your email provider uses 2FA, generate an App Password for `EMAIL_PASS`
 - **Email IDs:** POP3 IDs are session-specific. Call `pollEmails()` before `getEmailsById()` or `deleteEmailsById()`
+- **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`. This directory is created automatically.
 - **Security:** Never commit your `.env` file — it's already in `.gitignore`
 
 ## Project Structure
 
 ```
 email-mcp-server/
-├── main.py           # MCP server entry point
-├── pyproject.toml    # Package config & dependencies
-├── .env              # Credentials (create your own)
+├── main.py              # MCP server entry point (all logic)
+├── pyproject.toml       # Package config & dependencies
+├── uv.lock              # Dependency lock file
+├── .env                 # Credentials (create your own)
 ├── .gitignore
 └── README.md
 ```
