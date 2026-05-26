@@ -2,55 +2,102 @@
 
 A Model Context Protocol (MCP) server for email operations (POP3/SMTP with TLS). Allows an LLM like Claude to read, send, and manage emails.
 
-## Quick Start (uvx)
+## Quick Start
 
-The fastest way to use the Email MCP Server — no clone, no install:
+### Option 1: uvx (recommended)
+
+No clone, no install — runs directly from GitHub:
 
 ```bash
-uvx git+https://github.com/ptbsare/email-mcp-server
+uvx git+https://github.com/ptbsare/email-mcp-server \
+  --email-user you@example.com \
+  --email-pass yourpassword \
+  --pop3-server pop.example.com \
+  --smtp-server smtp.example.com
 ```
 
-That's it. The server starts immediately. On first run, uvx caches the package; subsequent launches are instant.
+First run caches the package; subsequent launches are instant.
 
-### Environment Variables
+### Option 2: Clone + run locally
 
-The server reads configuration from environment variables or a `.env` file:
+```bash
+git clone https://github.com/ptbsare/email-mcp-server
+cd email-mcp-server
+uv pip install -e .
+uv run main.py --email-user you@example.com --email-pass yourpassword \
+  --pop3-server pop.example.com --smtp-server smtp.example.com
+```
 
-| Variable | Required | Default | Description |
-|---|---|---|---|
-| `EMAIL_USER` | ✅ | — | Your email address (e.g. `you@example.com`) |
-| `EMAIL_PASS` | ✅ | — | Your email password or app password |
-| `POP3_SERVER` | ✅ | — | POP3 server hostname (e.g. `pop.gmail.com`) |
-| `POP3_PORT` | | `995` | POP3 SSL port |
-| `SMTP_SERVER` | ✅ | — | SMTP server hostname (e.g. `smtp.gmail.com`) |
-| `SMTP_PORT` | | `587` | SMTP port (auto-set to `465` if `SMTP_USE_SSL=true`) |
-| `SMTP_USE_SSL` | | `false` | Set to `true` for direct SSL (port 465); `false` for STARTTLS (port 587) |
+### Option 3: .env file
+
+Create a `.env` file in the working directory:
 
 ```dotenv
 EMAIL_USER=you@example.com
-EMAIL_PASS=your-app-password
+EMAIL_PASS=yourpassword
 POP3_SERVER=pop.example.com
-POP3_PORT=995
 SMTP_SERVER=smtp.example.com
-SMTP_PORT=587
-SMTP_USE_SSL=false
+```
+
+Then simply:
+
+```bash
+uvx git+https://github.com/ptbsare/email-mcp-server
+# or
+uv run main.py
+```
+
+## Configuration
+
+### Config Priority (highest → lowest)
+
+1. **CLI arguments** — override everything
+2. **Environment variables** — override `.env` file
+3. **`.env` file** — fallback defaults
+
+### All Config Options
+
+| CLI Argument | Env Variable | Required | Default | Description |
+|---|---|---|---|---|
+| `--email-user` | `EMAIL_USER` | ✅ | — | Email address |
+| `--email-pass` | `EMAIL_PASS` | ✅ | — | Email password / app password |
+| `--pop3-server` | `POP3_SERVER` | ✅ | — | POP3 server hostname |
+| `--pop3-port` | `POP3_PORT` | | `995` | POP3 SSL port |
+| `--smtp-server` | `SMTP_SERVER` | ✅ | — | SMTP server hostname |
+| `--smtp-port` | `SMTP_PORT` | | `587` | SMTP port (auto `465` if `--smtp-use-ssl`) |
+| `--smtp-use-ssl` | `SMTP_USE_SSL` | | `false` | Use SMTP_SSL (port 465) instead of STARTTLS |
+| `--log-level` | `LOG_LEVEL` | | `INFO` | Logging: `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+
+### Examples: Mixing Config Sources
+
+```bash
+# CLI args only (no .env needed):
+uv run main.py --email-user me@gmail.com --email-pass xxx \
+  --pop3-server pop.gmail.com --smtp-server smtp.gmail.com
+
+# .env file for credentials, CLI for servers:
+# .env: EMAIL_USER=me@gmail.com / EMAIL_PASS=xxx
+uv run main.py --pop3-server pop.gmail.com --smtp-server smtp.gmail.com
+
+# Env vars override .env:
+EMAIL_USER=other@gmail.com uv run main.py --pop3-server pop.gmail.com ...
 ```
 
 ## Using with Claude Desktop
 
-Add the following to your Claude Desktop config file:
+Add to your Claude Desktop config file:
 
 **macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`
 **Windows:** `%APPDATA%/Claude/claude_desktop_config.json`
+
+### With env vars (in config):
 
 ```json
 {
   "mcpServers": {
     "email-mcp-server": {
       "command": "uvx",
-      "args": [
-        "git+https://github.com/ptbsare/email-mcp-server"
-      ],
+      "args": ["git+https://github.com/ptbsare/email-mcp-server"],
       "env": {
         "EMAIL_USER": "your-email@example.com",
         "EMAIL_PASS": "your-app-password",
@@ -62,7 +109,26 @@ Add the following to your Claude Desktop config file:
 }
 ```
 
-> **Tip:** You can put credentials in a `.env` file in the working directory instead of the `env` section. The `env` section overrides `.env` values if both are present.
+### With CLI args (in config):
+
+```json
+{
+  "mcpServers": {
+    "email-mcp-server": {
+      "command": "uvx",
+      "args": [
+        "git+https://github.com/ptbsare/email-mcp-server",
+        "--email-user", "your-email@example.com",
+        "--email-pass", "your-app-password",
+        "--pop3-server", "pop.example.com",
+        "--smtp-server", "smtp.example.com"
+      ]
+    }
+  }
+}
+```
+
+> **Tip:** The `env` section and CLI args can be used together. CLI args always take priority.
 
 ## Features
 
@@ -77,76 +143,32 @@ Add the following to your Claude Desktop config file:
 
 ### `pollEmails(limit=50)`
 
-Poll the inbox for recent email headers. Does NOT download full email bodies — just metadata. Returns newest emails first.
+List recent email headers (no body). Returns newest first. Use this first to get IDs for `getEmailsById`/`deleteEmailsById`.
 
-**Parameters:**
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `limit` | `int` | `50` | Max emails to return, newest first |
 
-| Parameter | Type | Required | Default | Description |
-|---|---|---|---|---|
-| `limit` | `int` | No | `50` | Maximum number of recent emails to return (newest first) |
-
-**Returns:** `list[dict]` — Each dict contains:
-
-| Key | Type | Description |
-|---|---|---|
-| `id` | `int` | Server-assigned email ID (1-based) |
-| `Subject` | `str` | Decoded email subject line |
-| `From` | `str` | Decoded sender address |
-| `Date` | `str` | Date string from the email header |
-| `Message-ID` | `str` | Unique global message identifier |
-
-**Examples:**
+**Returns:** `[{"id": int, "Subject": str, "From": str, "Date": str, "Message-ID": str}]`
 
 ```python
-# Get the 10 most recent emails
-pollEmails(limit=10)
-
-# Get the default (50) most recent emails
-pollEmails()
+pollEmails(limit=10)   # 10 most recent
+pollEmails()           # default 50
 ```
 
 ---
 
 ### `getEmailsById(ids)`
 
-Fetch the full content of one or more emails by their server IDs (obtained from `pollEmails`). Returns headers, body text, and automatically extracts any attachments.
-
-**⚠️ IMPORTANT:** Always call `pollEmails` first to get valid IDs. POP3 IDs are session-specific and may change between connections.
-
-**Parameters:**
+Fetch full email content (headers + body) by IDs from `pollEmails`. Attachments auto-saved to `/tmp/email_mcp_attachments/<id>/`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `ids` | `list[int]` | ✅ | List of 1-based integer email IDs to fetch. Duplicates are auto-deduplicated. |
+| `ids` | `list[int]` | ✅ | Email IDs from `pollEmails()`. Example: `[1, 3, 5]` |
 
-**Returns:** `list[dict]` — Each dict contains:
-
-| Key | Type | Description |
-|---|---|---|
-| `id` | `int` | The requested email ID |
-| `headers` | `dict` | Decoded headers: `Subject`, `From`, `To`, `Cc`, `Date`, `Content-Type`, `Message-ID` |
-| `body` | `str` | Email body (HTML if available, otherwise plain text) |
-| `attachments` | `list[dict]` | *(optional)* Present only if the email has attachments (see below) |
-| `error` | `str` | *(optional)* Error message if this specific ID failed |
-
-Each attachment dict contains:
-
-| Key | Type | Description |
-|---|---|---|
-| `filename` | `str` | Original attachment filename |
-| `local_path` | `str` | Local file path where the attachment was saved |
-| `size` | `int` | File size in bytes |
-| `content_type` | `str` | MIME type of the attachment |
-
-Attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`.
-
-**Examples:**
+**Returns:** `[{"id": int, "headers": dict, "body": str, "attachments": [{"filename": str, "local_path": str, "size": int, "content_type": str}]}]`
 
 ```python
-# Fetch a single email
-getEmailsById(ids=[1])
-
-# Fetch multiple emails at once
 getEmailsById(ids=[1, 3, 5])
 ```
 
@@ -154,69 +176,39 @@ getEmailsById(ids=[1, 3, 5])
 
 ### `deleteEmailsById(ids)`
 
-Permanently delete one or more emails from the server by their IDs. **Use with caution — deletion is irreversible.**
-
-**⚠️ IMPORTANT:** Always call `pollEmails` first to get valid IDs. POP3 IDs are session-specific.
-
-**Parameters:**
+Permanently delete emails by IDs. **Irreversible.** Call `pollEmails` first.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `ids` | `list[int]` | ✅ | List of 1-based integer email IDs to delete. Duplicates are auto-deduplicated. Invalid or out-of-range IDs are reported in the `failed` result. |
+| `ids` | `list[int]` | ✅ | Email IDs from `pollEmails()`. Example: `[1, 2, 3]` |
 
-**Returns:** `dict` with:
-
-| Key | Type | Description |
-|---|---|---|
-| `deleted` | `list[int]` | IDs successfully marked for deletion |
-| `failed` | `dict[str, str]` | Map of ID (as string) to error message for IDs that couldn't be deleted |
-
-**Examples:**
+**Returns:** `{"deleted": [int], "failed": {"id": "error msg"}}`
 
 ```python
-# Delete a single email
-deleteEmailsById(ids=[5])
-
-# Delete multiple emails
 deleteEmailsById(ids=[1, 2, 3])
-
-# Result example:
-# {"deleted": [1, 3], "failed": {"2": "Invalid or out-of-range ID (2). Max ID: 1"}}
 ```
 
 ---
 
 ### `sendTextEmail(toAddresses, subject, body, attachments=None)`
 
-Send a plain text email to one or more recipients. Optionally attach local files. The sender (From) is automatically set to the configured `EMAIL_USER` — you do NOT need to specify it.
-
-**Parameters:**
+Send a plain text email. Sender auto-set to `EMAIL_USER`. Supports file attachments.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `toAddresses` | `list[str]` | ✅ | — | One or more recipient email addresses. Example: `["alice@example.com"]` or `["alice@example.com", "bob@example.com"]` |
-| `subject` | `str` | ✅ | — | Email subject line. Example: `"Meeting notes from today"` |
-| `body` | `str` | ✅ | — | Plain text email body. Example: `"Hi Alice, here are the notes..."` |
-| `attachments` | `list[str]` | No | `None` | Local file paths to attach. Each path must exist on the server's filesystem. Example: `["/tmp/report.pdf", "/tmp/data.csv"]` |
+| `toAddresses` | `list[str]` | ✅ | — | Recipients. Example: `["alice@example.com"]` |
+| `subject` | `str` | ✅ | — | Subject line |
+| `body` | `str` | ✅ | — | Plain text body |
+| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/report.pdf"]` |
 
-**Returns:** `{"status": "success"}` on successful send.
-
-**Examples:**
+**Returns:** `{"status": "success"}`
 
 ```python
-# Simple text email to one person
 sendTextEmail(
     toAddresses=["alice@example.com"],
     subject="Hello",
-    body="Hi Alice, just checking in."
-)
-
-# Email with multiple recipients and attachments
-sendTextEmail(
-    toAddresses=["alice@example.com", "bob@example.com"],
-    subject="Report + Data",
-    body="Please find the attached files.",
-    attachments=["/tmp/report.pdf", "/tmp/data.csv"]
+    body="Hi Alice!",
+    attachments=["/tmp/report.pdf"]
 )
 ```
 
@@ -224,35 +216,23 @@ sendTextEmail(
 
 ### `sendHtmlEmail(toAddresses, subject, body, attachments=None)`
 
-Send an HTML-formatted email to one or more recipients. Optionally attach local files. The sender (From) is automatically set to the configured `EMAIL_USER` — you do NOT need to specify it.
-
-**Parameters:**
+Send an HTML email. Sender auto-set to `EMAIL_USER`. Supports file attachments.
 
 | Parameter | Type | Required | Default | Description |
 |---|---|---|---|---|
-| `toAddresses` | `list[str]` | ✅ | — | One or more recipient email addresses. Example: `["alice@example.com"]` |
-| `subject` | `str` | ✅ | — | Email subject line. Example: `"Weekly Newsletter"` |
-| `body` | `str` | ✅ | — | HTML content for the email body. Can include standard HTML tags. Example: `"<h1>Report</h1><p>Sales are <b>up 20%</b>.</p>"` |
-| `attachments` | `list[str]` | No | `None` | Local file paths to attach. Example: `["/tmp/chart.png", "/tmp/data.xlsx"]` |
+| `toAddresses` | `list[str]` | ✅ | — | Recipients. Example: `["alice@example.com"]` |
+| `subject` | `str` | ✅ | — | Subject line |
+| `body` | `str` | ✅ | — | HTML content. Example: `"<h1>Hi</h1><p>Hello!</p>"` |
+| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/chart.png"]` |
 
-**Returns:** `{"status": "success"}` on successful send.
-
-**Examples:**
+**Returns:** `{"status": "success"}`
 
 ```python
-# Simple HTML email
 sendHtmlEmail(
     toAddresses=["alice@example.com"],
-    subject="Weekly Report",
-    body="<h1>Report</h1><p>Sales are <b>up 20%</b> this week.</p>"
-)
-
-# HTML email with image attachment
-sendHtmlEmail(
-    toAddresses=["team@example.com"],
-    subject="Dashboard",
-    body="<p>See attached dashboard screenshot.</p>",
-    attachments=["/tmp/dashboard.png"]
+    subject="Report",
+    body="<h1>Report</h1><p>Sales up <b>20%</b>.</p>",
+    attachments=["/tmp/chart.png"]
 )
 ```
 
@@ -266,36 +246,20 @@ sendHtmlEmail(
 
 ### Steps
 
-1. **Clone the repository:**
-   ```bash
-   git clone https://github.com/ptbsare/email-mcp-server
-   cd email-mcp-server
-   ```
-
-2. **Install dependencies:**
-   ```bash
-   uv pip install -e .
-   ```
-
-3. **Create `.env` file:**
-   ```dotenv
-   EMAIL_USER=your-email@example.com
-   EMAIL_PASS=your-app-password
-   POP3_SERVER=pop.example.com
-   SMTP_SERVER=smtp.example.com
-   ```
-
-4. **Run the server:**
-   ```bash
-   uv run main.py
-   ```
+```bash
+git clone https://github.com/ptbsare/email-mcp-server
+cd email-mcp-server
+uv pip install -e .
+uv run main.py --help
+```
 
 ## Important Notes
 
 - **App Passwords:** If your email provider uses 2FA, generate an App Password for `EMAIL_PASS`
 - **Email IDs:** POP3 IDs are session-specific. Call `pollEmails()` before `getEmailsById()` or `deleteEmailsById()`
-- **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`. This directory is created automatically.
+- **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`
 - **Security:** Never commit your `.env` file — it's already in `.gitignore`
+- **Config Priority:** CLI args > environment variables > `.env` file
 
 ## Project Structure
 
