@@ -3,11 +3,18 @@ import sys
 import poplib
 import smtplib
 import email
+import mimetypes
+import uuid
 from email.parser import BytesParser
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
+from email.mime.base import MIMEBase
+from email.mime.image import MIMEImage
+from email.mime.audio import MIMEAudio
 from email.header import decode_header, make_header
+from email import encoders
 import logging
+from pathlib import Path
 from typing import List, Dict, Any, Optional
 
 from dotenv import load_dotenv
@@ -129,6 +136,9 @@ def parse_email_message(raw_email_bytes: List[bytes]) -> Dict[str, Any]:
             if "attachment" in content_disposition.lower():
                 continue
 
+            if part.get_filename():
+                continue
+
             if part.get_payload(decode=True):
                 charset = part.get_content_charset() or 'utf-8'
                 try:
@@ -154,18 +164,123 @@ def parse_email_message(raw_email_bytes: List[bytes]) -> Dict[str, Any]:
     return {"headers": headers, "body": body}
 
 
+
+# Directory for caching downloaded email attachments
+ATTACHMENT_CACHE_DIR = Path("/tmp/email_mcp_attachments")
+ATTACHMENT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
 mcp = FastMCP("email-mcp-server")
 
 
-@mcp.tool(description="Polls the email server for a list of all email headers, providing a summary of each email.")
-def pollEmails() -> List[Dict[str, Any]]:
+def _guess_mime_type(filename: str) -> tuple:
+    """Guess the MIME type and subtype of a file."""
+    ctype, encoding = mimetypes.guess_type(filename)
+    if ctype is None or encoding is not None:
+        ctype = 'application/octet-stream'
+    maintype, subtype = ctype.split('/', 1)
+    return maintype, subtype
+
+
+def _build_attachment_mime(file_path: str) -> MIMEBase:
+    """Build a MIME object from a local file path for use as an attachment."""
+    path = Path(file_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Attachment file not found: {file_path}")
+    if not path.is_file():
+        raise ValueError(f"Attachment path is not a file: {file_path}")
+
+    maintype, subtype = _guess_mime_type(str(path))
+
+    with open(path, 'rb') as fp:
+        file_data = fp.read()
+
+    if maintype == 'text':
+        part = MIMEText(file_data.decode('utf-8', errors='replace'), _subtype=subtype)
+    elif maintype == 'image':
+        part = MIMEImage(file_data, _subtype=subtype)
+    elif maintype == 'audio':
+        part = MIMEAudio(file_data, _subtype=subtype)
+    else:
+        part = MIMEBase(maintype, subtype)
+        part.set_payload(file_data)
+        encoders.encode_base64(part)
+
+    part.add_header(
+        'Content-Disposition',
+        'attachment',
+        filename=path.name,
+    )
+    return part
+
+
+def _extract_attachments(msg, email_id: int) -> List[Dict[str, str]]:
+    """Extract attachments from a parsed email message and save to cache dir.
+    Returns a list of dicts with 'filename' and 'local_path'.
+    """
+    attachments = []
+    if not msg.is_multipart():
+        return attachments
+
+    # Create a per-email subdirectory to avoid name collisions
+    email_cache_dir = ATTACHMENT_CACHE_DIR / str(email_id)
+    email_cache_dir.mkdir(parents=True, exist_ok=True)
+
+    for part in msg.walk():
+        content_disposition = str(part.get("Content-Disposition", ""))
+        if "attachment" not in content_disposition.lower():
+            # Also check for inline with filename
+            if not part.get_filename():
+                continue
+
+        filename = part.get_filename()
+        if not filename:
+            # Generate a fallback filename
+            maintype = part.get_content_maintype()
+            ext = mimetypes.guess_extension(part.get_content_type()) or '.bin'
+            filename = f"unnamed_{uuid.uuid4().hex[:8]}{ext}"
+
+        filename = decode_email_header(filename)
+
+        # Avoid overwriting if same filename appears twice
+        save_path = email_cache_dir / filename
+        counter = 1
+        while save_path.exists():
+            stem = Path(filename).stem
+            suffix = Path(filename).suffix
+            save_path = email_cache_dir / f"{stem}_{counter}{suffix}"
+            counter += 1
+
+        payload = part.get_payload(decode=True)
+        if payload is None:
+            continue
+
+        with open(save_path, 'wb') as f:
+            f.write(payload)
+
+        attachments.append({
+            "filename": filename,
+            "local_path": str(save_path),
+            "size": len(payload),
+            "content_type": part.get_content_type(),
+        })
+        logging.info(f"Saved attachment: {save_path} ({len(payload)} bytes)")
+
+    return attachments
+
+
+@mcp.tool(description="Polls the email server for a list of recent email headers. By default returns up to 50 emails.")
+def pollEmails(limit: int = 50) -> List[Dict[str, Any]]:
     """
     Retrieves a list of email headers from the POP3 server.
 
-    This tool connects to the configured POP3 server, lists all available emails,
+    This tool connects to the configured POP3 server, lists available emails,
     and for each email, fetches basic header information such as Subject, From,
     Date, and Message-ID. It does not download the entire email body, making it
     a quick way to get an overview of the inbox.
+
+    Args:
+        limit (int): Maximum number of recent emails to return. Defaults to 50.
+                     The emails are returned in reverse order (newest first).
 
     Returns:
         List[Dict[str, Any]]: A list of dictionaries, where each dictionary
@@ -185,8 +300,11 @@ def pollEmails() -> List[Dict[str, Any]]:
     try:
         mailbox = connect_pop3()
         num_messages = len(mailbox.list()[1])
-        logging.info(f"Found {num_messages} emails to poll.")
-        for i in range(1, num_messages + 1):
+        logging.info(f"Found {num_messages} emails on server, limit={limit}.")
+
+        # POP3 IDs: 1 = oldest, num_messages = newest. We want newest first.
+        start = max(1, num_messages - limit + 1)
+        for i in range(num_messages, start - 1, -1):
             try:
                 raw_header_lines = mailbox.top(i, 0)[1]
                 parser = BytesParser()
@@ -239,6 +357,9 @@ def getEmailsById(ids: List[int]) -> List[Dict[str, Any]]:
               (e.g., "Subject", "From", "To", "Date"). Present if successful.
             - "body" (str, optional): The decoded email body (HTML if available,
               otherwise plain text). Present if successful.
+            - "attachments" (List[Dict], optional): List of attachment info dicts,
+              each containing "filename", "local_path", "size", "content_type".
+              Attachments are saved to /tmp/email_mcp_attachments/<email_id>/.
             - "error" (str, optional): An error message if fetching or parsing
               the email for this ID failed, or if the ID was invalid/out of range.
     Raises:
@@ -269,11 +390,20 @@ def getEmailsById(ids: List[int]) -> List[Dict[str, Any]]:
                 logging.info(f"Fetching email ID: {requested_id}")
                 raw_email_lines = mailbox.retr(requested_id)[1]
                 parsed_email = parse_email_message(raw_email_lines)
-                results.append({
+
+                # Also parse the full message for attachment extraction
+                full_msg = BytesParser().parsebytes(b'\r\n'.join(raw_email_lines))
+                attachments = _extract_attachments(full_msg, requested_id)
+
+                entry = {
                     "id": requested_id,
                     "headers": parsed_email["headers"],
-                    "body": parsed_email["body"]
-                })
+                    "body": parsed_email["body"],
+                }
+                if attachments:
+                    entry["attachments"] = attachments
+
+                results.append(entry)
             except Exception as e:
                 logging.warning(f"Could not retrieve or parse email ID {requested_id}: {e}")
                 results.append({
@@ -362,20 +492,20 @@ def deleteEmailsById(ids: List[int]) -> Dict[str, Any]:
                 logging.warning(f"Error closing POP3 connection (deletion might be incomplete): {e}")
 
 
-@mcp.tool(description="Sends a plain text email using the configured SMTP server.")
-def sendTextEmail(fromAddress: str, toAddresses: List[str], subject: str, body: str) -> Dict[str, str]:
+@mcp.tool(description="Sends a plain text email, optionally with file attachments. Sender is taken from EMAIL_USER config.")
+def sendTextEmail(toAddresses: List[str], subject: str, body: str, attachments: Optional[List[str]] = None) -> Dict[str, str]:
     """
-    Sends a plain text email.
+    Sends a plain text email, optionally with one or more file attachments.
 
-    Connects to the configured SMTP server and sends an email with the provided
-    details. The email is sent as 'text/plain'.
+    Connects to the configured SMTP server and sends a 'text/plain' email.
+    The sender address defaults to the configured EMAIL_USER.
 
     Args:
-        fromAddress (str): The email address of the sender.
-                           Note: Some SMTP servers may require this to match the authenticated user.
         toAddresses (List[str]): A list of recipient email addresses.
         subject (str): The subject line of the email.
         body (str): The plain text content of the email body.
+        attachments (Optional[List[str]]): An optional list of local file paths
+            to attach to the email. Each path must point to an existing file.
 
     Returns:
         Dict[str, str]: A dictionary indicating the status of the send operation.
@@ -383,23 +513,36 @@ def sendTextEmail(fromAddress: str, toAddresses: List[str], subject: str, body: 
               immediate error from the SMTP library.
     Raises:
         ValueError: If 'toAddresses' is not a non-empty list.
+        FileNotFoundError: If an attachment file does not exist.
         ConnectionError: If connection to the SMTP server fails.
         Exception: For other errors during the email sending process (e.g., SMTP errors).
     """
     if not isinstance(toAddresses, list) or not toAddresses:
         raise ValueError("Input 'toAddresses' must be a non-empty list.")
-    if fromAddress != EMAIL_USER:
-         logging.warning(f"fromAddress '{fromAddress}' may differ from authenticated user '{EMAIL_USER}'. Sending may fail depending on SMTP server policy.")
 
     server = None
     try:
-        msg = MIMEText(body, 'plain', 'utf-8')
-        msg['Subject'] = make_header(decode_header(subject))
-        msg['From'] = fromAddress
-        msg['To'] = ', '.join(toAddresses)
+        from_address = EMAIL_USER
+
+        if attachments:
+            msg = MIMEMultipart()
+            msg['Subject'] = make_header(decode_header(subject))
+            msg['From'] = from_address
+            msg['To'] = ', '.join(toAddresses)
+            msg.attach(MIMEText(body, 'plain', 'utf-8'))
+
+            for file_path in attachments:
+                part = _build_attachment_mime(file_path)
+                msg.attach(part)
+                logging.info(f"Attached file: {file_path}")
+        else:
+            msg = MIMEText(body, 'plain', 'utf-8')
+            msg['Subject'] = make_header(decode_header(subject))
+            msg['From'] = from_address
+            msg['To'] = ', '.join(toAddresses)
 
         server = connect_smtp()
-        server.sendmail(fromAddress, toAddresses, msg.as_string())
+        server.sendmail(from_address, toAddresses, msg.as_string())
         logging.info(f"Text email sent successfully to {', '.join(toAddresses)}")
         return {"status": "success"}
     except Exception as e:
@@ -414,21 +557,20 @@ def sendTextEmail(fromAddress: str, toAddresses: List[str], subject: str, body: 
                  logging.warning(f"Error closing SMTP connection after sendTextEmail: {e}")
 
 
-@mcp.tool(description="Sends an HTML email using the configured SMTP server.")
-def sendHtmlEmail(fromAddress: str, toAddresses: List[str], subject: str, body: str) -> Dict[str, str]:
+@mcp.tool(description="Sends an HTML email, optionally with file attachments. Sender is taken from EMAIL_USER config.")
+def sendHtmlEmail(toAddresses: List[str], subject: str, body: str, attachments: Optional[List[str]] = None) -> Dict[str, str]:
     """
-    Sends an HTML email.
+    Sends an HTML email, optionally with one or more file attachments.
 
-    Connects to the configured SMTP server and sends an email with the provided
-    details. The email is sent as 'text/html' within a multipart/alternative
-    MIME structure.
+    Connects to the configured SMTP server and sends a 'text/html' email.
+    The sender address defaults to the configured EMAIL_USER.
 
     Args:
-        fromAddress (str): The email address of the sender.
-                           Note: Some SMTP servers may require this to match the authenticated user.
         toAddresses (List[str]): A list of recipient email addresses.
         subject (str): The subject line of the email.
         body (str): The HTML content of the email body.
+        attachments (Optional[List[str]]): An optional list of local file paths
+            to attach to the email. Each path must point to an existing file.
 
     Returns:
         Dict[str, str]: A dictionary indicating the status of the send operation.
@@ -436,27 +578,37 @@ def sendHtmlEmail(fromAddress: str, toAddresses: List[str], subject: str, body: 
               immediate error from the SMTP library.
     Raises:
         ValueError: If 'toAddresses' is not a non-empty list.
+        FileNotFoundError: If an attachment file does not exist.
         ConnectionError: If connection to the SMTP server fails.
         Exception: For other errors during the email sending process (e.g., SMTP errors).
     """
     if not isinstance(toAddresses, list) or not toAddresses:
         raise ValueError("Input 'toAddresses' must be a non-empty list.")
-    if fromAddress != EMAIL_USER:
-         logging.warning(f"fromAddress '{fromAddress}' may differ from authenticated user '{EMAIL_USER}'. Sending may fail depending on SMTP server policy.")
 
     server = None
     try:
-        msg = MIMEMultipart('alternative')
-        msg['Subject'] = make_header(decode_header(subject))
-        msg['From'] = fromAddress
-        msg['To'] = ', '.join(toAddresses)
+        from_address = EMAIL_USER
 
-        html_part = MIMEText(body, 'html', 'utf-8')
-        msg.attach(html_part)
+        if attachments:
+            msg = MIMEMultipart()
+            msg['Subject'] = make_header(decode_header(subject))
+            msg['From'] = from_address
+            msg['To'] = ', '.join(toAddresses)
+            msg.attach(MIMEText(body, 'html', 'utf-8'))
 
+            for file_path in attachments:
+                part = _build_attachment_mime(file_path)
+                msg.attach(part)
+                logging.info(f"Attached file: {file_path}")
+        else:
+            msg = MIMEMultipart('alternative')
+            msg['Subject'] = make_header(decode_header(subject))
+            msg['From'] = from_address
+            msg['To'] = ', '.join(toAddresses)
+            msg.attach(MIMEText(body, 'html', 'utf-8'))
 
         server = connect_smtp()
-        server.sendmail(fromAddress, toAddresses, msg.as_string())
+        server.sendmail(from_address, toAddresses, msg.as_string())
         logging.info(f"HTML email sent successfully to {', '.join(toAddresses)}")
         return {"status": "success"}
     except Exception as e:
