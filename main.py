@@ -268,28 +268,16 @@ def _extract_attachments(msg, email_id: int) -> List[Dict[str, str]]:
     return attachments
 
 
-@mcp.tool(description="""Poll the inbox for recent email headers. Does NOT download full email bodies — just metadata like Subject, From, Date, and Message-ID. Returns newest emails first.
-
-Use this as the first step to discover what emails exist before fetching or deleting them. The returned email IDs are session-specific and must be used with getEmailsById or deleteEmailsById in the same session.
-
-Parameters:
-  limit (int, optional): Max number of recent emails to return. Default: 50. Must be >= 1.
-
-Returns a list of dicts, each with:
-  "id" (int): Server-assigned email ID (1-based).
-  "Subject" (str): Decoded email subject line.
-  "From" (str): Decoded sender address.
-  "Date" (str): Date string from the email header.
-  "Message-ID" (str): Unique global message identifier.
-
-Examples:
-  # Get the 10 most recent emails:
-  pollEmails(limit=10)
-
-  # Get the default (50) most recent emails:
-  pollEmails()
-""")
+@mcp.tool(description="List recent email headers (no body). Returns newest first. Use this first to get IDs for getEmailsById/deleteEmailsById.")
 def pollEmails(limit: int = 50) -> List[Dict[str, Any]]:
+    """List recent email headers from inbox.
+
+    Args:
+        limit: Max emails to return, newest first. Default 50.
+
+    Returns:
+        [{"id": int, "Subject": str, "From": str, "Date": str, "Message-ID": str}]
+    """
     results = []
     mailbox = None
     try:
@@ -330,38 +318,16 @@ def pollEmails(limit: int = 50) -> List[Dict[str, Any]]:
                 logging.warning(f"Error closing POP3 connection after pollEmails: {e}")
 
 
-@mcp.tool(description="""Fetch the full content of one or more emails by their server IDs (obtained from pollEmails). Returns headers, body text, and any attachments.
-
-The email body prefers HTML over plain text when both are available. Attachments are automatically saved to /tmp/email_mcp_attachments/<email_id>/ and their local paths are returned.
-
-IMPORTANT: Always call pollEmails first to get valid IDs. POP3 IDs are session-specific and may change between connections.
-
-Parameters:
-  ids (list[int]): Required. A list of 1-based integer email IDs to fetch.
-                   Duplicate IDs are automatically deduplicated.
-
-Returns a list of dicts, each with:
-  "id" (int): The requested email ID.
-  "headers" (dict): Decoded headers — keys include "Subject", "From", "To", "Cc", "Date", "Content-Type", "Message-ID".
-  "body" (str): Email body content (HTML if available, otherwise plain text).
-  "attachments" (list[dict], optional): Present only if the email has attachments. Each dict contains:
-    "filename" (str): Original attachment filename.
-    "local_path" (str): Local file path where the attachment was saved.
-    "size" (int): File size in bytes.
-    "content_type" (str): MIME type of the attachment.
-  "error" (str, optional): Error message if this specific ID failed.
-
-Examples:
-  # Fetch a single email:
-  getEmailsById(ids=[1])
-
-  # Fetch multiple emails at once:
-  getEmailsById(ids=[1, 3, 5])
-
-  # Fetch the 3 most recent (after pollEmails):
-  getEmailsById(ids=[52, 51, 50])
-""")
+@mcp.tool(description="Fetch full email content (headers + body) by IDs from pollEmails. Attachments auto-saved to /tmp/email_mcp_attachments/<id>/. Call pollEmails first.")
 def getEmailsById(ids: List[int]) -> List[Dict[str, Any]]:
+    """Fetch full email content by server IDs.
+
+    Args:
+        ids: List of 1-based email IDs from pollEmails(). Example: [1, 3, 5]
+
+    Returns:
+        [{"id": int, "headers": dict, "body": str, "attachments": [{"filename": str, "local_path": str, "size": int, "content_type": str}]}]
+    """
     results = []
     mailbox = None
     if not isinstance(ids, list):
@@ -420,29 +386,16 @@ def getEmailsById(ids: List[int]) -> List[Dict[str, Any]]:
                 logging.warning(f"Error closing POP3 connection after getEmailsById: {e}")
 
 
-@mcp.tool(description="""Permanently delete one or more emails from the server by their IDs. Use with caution — deletion is irreversible.
-
-IMPORTANT: Always call pollEmails first to get valid IDs. POP3 IDs are session-specific.
-
-Parameters:
-  ids (list[int]): Required. A list of 1-based integer email IDs to delete.
-                   Duplicate IDs are automatically deduplicated. Invalid or out-of-range IDs are reported in the "failed" result.
-
-Returns a dict with:
-  "deleted" (list[int]): IDs successfully marked for deletion.
-  "failed" (dict[str, str]): Map of ID (as string) to error message for IDs that couldn't be deleted.
-
-Examples:
-  # Delete a single email:
-  deleteEmailsById(ids=[5])
-
-  # Delete multiple emails:
-  deleteEmailsById(ids=[1, 2, 3])
-
-  # Result example:
-  # {"deleted": [1, 3], "failed": {"2": "Invalid or out-of-range ID (2). Max ID: 1"}}
-""")
+@mcp.tool(description="Permanently delete emails by IDs. Irreversible. Call pollEmails first.")
 def deleteEmailsById(ids: List[int]) -> Dict[str, Any]:
+    """Delete emails from server by IDs.
+
+    Args:
+        ids: List of 1-based email IDs from pollEmails(). Example: [1, 2, 3]
+
+    Returns:
+        {"deleted": [int], "failed": {"id": "error msg"}}
+    """
     mailbox = None
     deleted_ids = []
     failed_ids = {}
@@ -485,39 +438,19 @@ def deleteEmailsById(ids: List[int]) -> Dict[str, Any]:
                 logging.warning(f"Error closing POP3 connection (deletion might be incomplete): {e}")
 
 
-@mcp.tool(description="""Send a plain text email to one or more recipients. Optionally attach local files. The sender (From) is automatically set to the configured EMAIL_USER — you do NOT need to specify it.
-
-Parameters:
-  toAddresses (list[str]): Required. One or more recipient email addresses.
-    Example: ["alice@example.com"] or ["alice@example.com", "bob@example.com"]
-  subject (str): Required. Email subject line.
-    Example: "Meeting notes from today"
-  body (str): Required. Plain text email body.
-    Example: "Hi Alice, here are the notes from our meeting..."
-  attachments (list[str], optional): Local file paths to attach. Each path must exist on the server's filesystem.
-    Example: ["/tmp/report.pdf", "/tmp/data.csv"]
-    Default: None (no attachments).
-
-Returns:
-  {"status": "success"} on successful send.
-
-Examples:
-  # Simple text email to one person:
-  sendTextEmail(
-    toAddresses=["alice@example.com"],
-    subject="Hello",
-    body="Hi Alice, just checking in."
-  )
-
-  # Email with multiple recipients and attachments:
-  sendTextEmail(
-    toAddresses=["alice@example.com", "bob@example.com"],
-    subject="Report + Data",
-    body="Please find the attached files.",
-    attachments=["/tmp/report.pdf", "/tmp/data.csv"]
-  )
-""")
+@mcp.tool(description="Send a plain text email. Sender auto-set to EMAIL_USER. Supports file attachments.")
 def sendTextEmail(toAddresses: List[str], subject: str, body: str, attachments: Optional[List[str]] = None) -> Dict[str, str]:
+    """Send a plain text email.
+
+    Args:
+        toAddresses: Recipients. Example: ["alice@example.com", "bob@example.com"]
+        subject: Subject line. Example: "Meeting notes"
+        body: Plain text body. Example: "Hi Alice, here are the notes..."
+        attachments: Local file paths to attach. Example: ["/tmp/report.pdf"]
+
+    Returns:
+        {"status": "success"}
+    """
     if not isinstance(toAddresses, list) or not toAddresses:
         raise ValueError("Input 'toAddresses' must be a non-empty list.")
 
@@ -558,39 +491,19 @@ def sendTextEmail(toAddresses: List[str], subject: str, body: str, attachments: 
                  logging.warning(f"Error closing SMTP connection after sendTextEmail: {e}")
 
 
-@mcp.tool(description="""Send an HTML-formatted email to one or more recipients. Optionally attach local files. The sender (From) is automatically set to the configured EMAIL_USER — you do NOT need to specify it.
-
-Parameters:
-  toAddresses (list[str]): Required. One or more recipient email addresses.
-    Example: ["alice@example.com"] or ["alice@example.com", "bob@example.com"]
-  subject (str): Required. Email subject line.
-    Example: "Weekly Newsletter"
-  body (str): Required. HTML content for the email body. Can include standard HTML tags.
-    Example: "<h1>Weekly Update</h1><p>Here is your <b>weekly report</b>.</p>"
-  attachments (list[str], optional): Local file paths to attach. Each path must exist on the server's filesystem.
-    Example: ["/tmp/chart.png", "/tmp/data.xlsx"]
-    Default: None (no attachments).
-
-Returns:
-  {"status": "success"} on successful send.
-
-Examples:
-  # Simple HTML email:
-  sendHtmlEmail(
-    toAddresses=["alice@example.com"],
-    subject="Weekly Report",
-    body="<h1>Report</h1><p>Sales are <b>up 20%</b> this week.</p>"
-  )
-
-  # HTML email with image attachment:
-  sendHtmlEmail(
-    toAddresses=["team@example.com"],
-    subject="Dashboard",
-    body="<p>See attached dashboard screenshot.</p>",
-    attachments=["/tmp/dashboard.png"]
-  )
-""")
+@mcp.tool(description="Send an HTML email. Sender auto-set to EMAIL_USER. Supports file attachments.")
 def sendHtmlEmail(toAddresses: List[str], subject: str, body: str, attachments: Optional[List[str]] = None) -> Dict[str, str]:
+    """Send an HTML email.
+
+    Args:
+        toAddresses: Recipients. Example: ["alice@example.com", "bob@example.com"]
+        subject: Subject line. Example: "Weekly Report"
+        body: HTML content. Example: "<h1>Report</h1><p>Sales up <b>20%</b>.</p>"
+        attachments: Local file paths to attach. Example: ["/tmp/chart.png"]
+
+    Returns:
+        {"status": "success"}
+    """
     if not isinstance(toAddresses, list) or not toAddresses:
         raise ValueError("Input 'toAddresses' must be a non-empty list.")
 
