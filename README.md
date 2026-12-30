@@ -68,6 +68,7 @@ uv run main.py
 | `--smtp-use-ssl` | `SMTP_USE_SSL` | | `false` | Use SMTP_SSL (port 465) instead of STARTTLS |
 | `--log-level` | `LOG_LEVEL` | | `INFO` | Logging: `DEBUG` / `INFO` / `WARNING` / `ERROR` |
 | `--allow-send-attachment-path` | `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` | | — (unset) | Restrict outgoing attachment paths to this directory and its subdirectories. Unset/empty = no restriction |
+| `--attachment-cache-dir` | `EMAIL_MCP_ATTACHMENT_CACHE_DIR` | | `/tmp/email_mcp_attachments` | Directory where received email attachments are saved |
 
 ### Examples: Mixing Config Sources
 
@@ -138,7 +139,7 @@ Add to your Claude Desktop config file:
 - **Delete Emails:** Remove emails by ID (`deleteEmailsById`)
 - **Send Emails:** Send plain text (`sendTextEmail`) or HTML (`sendHtmlEmail`) emails with optional file attachments
 - **Secure Connections:** POP3 over SSL (port 995), SMTP with STARTTLS (port 587) or direct SSL (port 465)
-- **Attachment Support:** Send local files as attachments; received attachments are auto-saved to `/tmp/email_mcp_attachments/<email_id>/`
+- **Attachment Support:** Send local files as attachments; received attachments are auto-saved to `/tmp/email_mcp_attachments/<email_id>/` (configurable via `EMAIL_MCP_ATTACHMENT_CACHE_DIR`)
 
 ## Tools
 
@@ -161,7 +162,7 @@ pollEmails()           # default 50
 
 ### `getEmailsById(ids)`
 
-Fetch full email content (headers + body) by IDs from `pollEmails`. Attachments auto-saved to `/tmp/email_mcp_attachments/<id>/`.
+Fetch full email content (headers + body) by IDs from `pollEmails`. Attachments auto-saved to `/tmp/email_mcp_attachments/<id>/` (or `$EMAIL_MCP_ATTACHMENT_CACHE_DIR/<id>/` when that variable is set).
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -258,7 +259,7 @@ uv run main.py --help
 
 - **App Passwords:** If your email provider uses 2FA, generate an App Password for `EMAIL_PASS`
 - **Email IDs:** POP3 IDs are session-specific. Call `pollEmails()` before `getEmailsById()` or `deleteEmailsById()`
-- **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`. Filenames from incoming emails are reduced to their basename, so an attachment can never be written outside that directory
+- **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/` by default; override the root with `EMAIL_MCP_ATTACHMENT_CACHE_DIR=/path/to/dir` (or `--attachment-cache-dir`). Filenames from incoming emails are reduced to their basename, so an attachment can never be written outside that directory
 - **Outgoing Attachment Sandbox:** Set `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH=/path/to/dir` (or `--allow-send-attachment-path`) to reject any outgoing attachment whose canonical path is not inside that directory tree. Unset/empty keeps the default behaviour of accepting any readable local file path
 - **Security:** Never commit your `.env` file — it's already in `.gitignore`
 - **Config Priority:** CLI args > environment variables > `.env` file
