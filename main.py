@@ -55,6 +55,9 @@ Examples:
     parser.add_argument("--log-level", dest="log_level", default=None,
                         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                         help="Logging level. Default: INFO")
+    parser.add_argument("--allow-send-attachment-path", dest="allow_send_attachment_path", default=None,
+                        help="Restrict outgoing attachment paths to this directory (and its subdirectories). "
+                             "Env: EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH. Unset/empty = no restriction.")
     # Only parse known args so MCP stdio doesn't break on unrelated flags
     args, _ = parser.parse_known_args()
     return args
@@ -93,6 +96,9 @@ def load_config(args):
         "SMTP_PORT": smtp_port,
         "SMTP_USE_SSL": smtp_use_ssl,
         "LOG_LEVEL": args.log_level or os.getenv("LOG_LEVEL", "INFO"),
+        "EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH": pick(
+            args.allow_send_attachment_path, "EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH"
+        ),
     }
 
 
@@ -106,6 +112,13 @@ POP3_PORT = _config["POP3_PORT"]
 SMTP_SERVER = _config["SMTP_SERVER"]
 SMTP_USE_SSL = _config["SMTP_USE_SSL"]
 SMTP_PORT = _config["SMTP_PORT"]
+
+# Optional sandbox root for outgoing attachments. Empty/unset => no restriction.
+_raw_attachment_path = _config.get("EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH")
+ATTACHMENT_PATH_ROOT: Optional[Path] = None
+if _raw_attachment_path and str(_raw_attachment_path).strip():
+    ATTACHMENT_PATH_ROOT = Path(str(_raw_attachment_path).strip()).expanduser().resolve()
+    logging.info(f"Outgoing attachments restricted to: {ATTACHMENT_PATH_ROOT}")
 
 if _config["LOG_LEVEL"]:
     logging.getLogger().setLevel(_config["LOG_LEVEL"])
@@ -242,9 +255,34 @@ def _guess_mime_type(filename: str) -> tuple:
     return maintype, subtype
 
 
+def _resolve_attachment_path(file_path: str) -> Path:
+    """Resolve a caller-supplied attachment path and enforce the optional sandbox root.
+
+    When EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH is set, the canonical (symlink-resolved) path must
+    stay inside that directory, otherwise a ValueError is raised. When the variable is
+    unset or empty, any readable file path is accepted (default, backwards compatible).
+    """
+    if not isinstance(file_path, str) or not file_path.strip():
+        raise ValueError("Attachment path must be a non-empty string.")
+    if "\x00" in file_path:
+        raise ValueError("Attachment path contains a null byte.")
+
+    path = Path(file_path).expanduser()
+    try:
+        resolved = path.resolve()
+    except OSError as e:
+        raise ValueError(f"Attachment path cannot be resolved: {file_path}") from e
+
+    if ATTACHMENT_PATH_ROOT is not None and not resolved.is_relative_to(ATTACHMENT_PATH_ROOT):
+        raise ValueError(
+            f"Attachment path is outside the allowed directory {ATTACHMENT_PATH_ROOT}: {file_path}"
+        )
+    return resolved
+
+
 def _build_attachment_mime(file_path: str) -> MIMEBase:
     """Build a MIME object from a local file path for use as an attachment."""
-    path = Path(file_path)
+    path = _resolve_attachment_path(file_path)
     if not path.exists():
         raise FileNotFoundError(f"Attachment file not found: {file_path}")
     if not path.is_file():
@@ -294,16 +332,30 @@ def _extract_attachments(msg, email_id: int) -> List[Dict[str, str]]:
                 continue
 
         filename = part.get_filename()
-        if not filename:
+        if filename:
+            filename = decode_email_header(filename)
+
+        # Never trust the filename from the email: keep only the basename so that
+        # "..", absolute paths and Windows-style separators cannot escape the cache dir.
+        safe_name = Path(str(filename or "").replace("\\", "/")).name
+        if safe_name in ("", ".", ".."):
             # Generate a fallback filename
             maintype = part.get_content_maintype()
             ext = mimetypes.guess_extension(part.get_content_type()) or '.bin'
-            filename = f"unnamed_{uuid.uuid4().hex[:8]}{ext}"
+            safe_name = f"unnamed_{uuid.uuid4().hex[:8]}{ext}"
+            if filename:
+                logging.warning(f"Unusable attachment filename {filename!r}, saving as {safe_name!r}")
+        elif filename and safe_name != filename:
+            logging.warning(f"Attachment filename {filename!r} contains path components, using {safe_name!r}")
+        filename = safe_name
 
-        filename = decode_email_header(filename)
+        # Defense in depth: the final path must stay inside this email's cache dir
+        save_path = (email_cache_dir / filename).resolve()
+        if not save_path.is_relative_to(email_cache_dir.resolve()):
+            logging.warning(f"Skipping attachment with unsafe path: {filename!r}")
+            continue
 
         # Avoid overwriting if same filename appears twice
-        save_path = email_cache_dir / filename
         counter = 1
         while save_path.exists():
             stem = Path(filename).stem

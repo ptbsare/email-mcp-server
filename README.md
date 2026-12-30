@@ -67,6 +67,7 @@ uv run main.py
 | `--smtp-port` | `SMTP_PORT` | | `587` | SMTP port (auto `465` if `--smtp-use-ssl`) |
 | `--smtp-use-ssl` | `SMTP_USE_SSL` | | `false` | Use SMTP_SSL (port 465) instead of STARTTLS |
 | `--log-level` | `LOG_LEVEL` | | `INFO` | Logging: `DEBUG` / `INFO` / `WARNING` / `ERROR` |
+| `--allow-send-attachment-path` | `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` | | — (unset) | Restrict outgoing attachment paths to this directory and its subdirectories. Unset/empty = no restriction |
 
 ### Examples: Mixing Config Sources
 
@@ -199,7 +200,7 @@ Send a plain text email. Attachments: list of local file paths like `["/tmp/file
 | `toAddresses` | `list[str]` | ✅ | — | Recipients. Example: `["alice@example.com"]` |
 | `subject` | `str` | ✅ | — | Subject line |
 | `body` | `str` | ✅ | — | Plain text body |
-| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/report.pdf"]` |
+| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/report.pdf"]`. Restricted to `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` when that variable is set |
 
 **Returns:** `{"status": "success"}`
 
@@ -223,7 +224,7 @@ Send an HTML email. Attachments: list of local file paths like `["/tmp/file.png"
 | `toAddresses` | `list[str]` | ✅ | — | Recipients. Example: `["alice@example.com"]` |
 | `subject` | `str` | ✅ | — | Subject line |
 | `body` | `str` | ✅ | — | HTML content. Example: `"<h1>Hi</h1><p>Hello!</p>"` |
-| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/chart.png"]` |
+| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/chart.png"]`. Restricted to `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` when that variable is set |
 
 **Returns:** `{"status": "success"}`
 
@@ -257,7 +258,8 @@ uv run main.py --help
 
 - **App Passwords:** If your email provider uses 2FA, generate an App Password for `EMAIL_PASS`
 - **Email IDs:** POP3 IDs are session-specific. Call `pollEmails()` before `getEmailsById()` or `deleteEmailsById()`
-- **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`
+- **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/`. Filenames from incoming emails are reduced to their basename, so an attachment can never be written outside that directory
+- **Outgoing Attachment Sandbox:** Set `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH=/path/to/dir` (or `--allow-send-attachment-path`) to reject any outgoing attachment whose canonical path is not inside that directory tree. Unset/empty keeps the default behaviour of accepting any readable local file path
 - **Security:** Never commit your `.env` file — it's already in `.gitignore`
 - **Config Priority:** CLI args > environment variables > `.env` file
 
