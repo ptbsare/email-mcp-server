@@ -58,6 +58,9 @@ Examples:
     parser.add_argument("--allow-send-attachment-path", dest="allow_send_attachment_path", default=None,
                         help="Restrict outgoing attachment paths to this directory (and its subdirectories). "
                              "Env: EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH. Unset/empty = no restriction.")
+    parser.add_argument("--attachment-cache-dir", dest="attachment_cache_dir", default=None,
+                        help="Directory where received email attachments are saved (default: /tmp/email_mcp_attachments). "
+                             "Env: EMAIL_MCP_ATTACHMENT_CACHE_DIR")
     # Only parse known args so MCP stdio doesn't break on unrelated flags
     args, _ = parser.parse_known_args()
     return args
@@ -98,6 +101,9 @@ def load_config(args):
         "LOG_LEVEL": args.log_level or os.getenv("LOG_LEVEL", "INFO"),
         "EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH": pick(
             args.allow_send_attachment_path, "EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH"
+        ),
+        "EMAIL_MCP_ATTACHMENT_CACHE_DIR": pick(
+            args.attachment_cache_dir, "EMAIL_MCP_ATTACHMENT_CACHE_DIR"
         ),
     }
 
@@ -240,8 +246,16 @@ def parse_email_message(raw_email_bytes: List[bytes]) -> Dict[str, Any]:
 
 
 # Directory for caching downloaded email attachments
-ATTACHMENT_CACHE_DIR = Path("/tmp/email_mcp_attachments")
-ATTACHMENT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+# Configurable via EMAIL_MCP_ATTACHMENT_CACHE_DIR / --attachment-cache-dir.
+ATTACHMENT_CACHE_DIR = Path(
+    str(_config.get("EMAIL_MCP_ATTACHMENT_CACHE_DIR") or "").strip() or "/tmp/email_mcp_attachments"
+).expanduser().resolve()
+try:
+    ATTACHMENT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+except OSError as e:
+    logging.error(f"Cannot create attachment cache directory {ATTACHMENT_CACHE_DIR}: {e}")
+    sys.exit(1)
+logging.info(f"Attachment cache directory: {ATTACHMENT_CACHE_DIR}")
 
 mcp = FastMCP("email-mcp-server")
 
@@ -431,7 +445,7 @@ def pollEmails(limit: int = 50) -> List[Dict[str, Any]]:
                 logging.warning(f"Error closing POP3 connection after pollEmails: {e}")
 
 
-@mcp.tool(description="Fetch full email content (headers + body) by IDs from pollEmails. Attachments auto-saved to /tmp/email_mcp_attachments/<id>/. Call pollEmails first.")
+@mcp.tool(description=f"Fetch full email content (headers + body) by IDs from pollEmails. Attachments auto-saved to {ATTACHMENT_CACHE_DIR}/<id>/. Call pollEmails first.")
 def getEmailsById(ids: List[int]) -> List[Dict[str, Any]]:
     """Fetch full email content by server IDs.
 
