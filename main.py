@@ -56,8 +56,11 @@ Examples:
                         choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                         help="Logging level. Default: INFO")
     parser.add_argument("--allow-send-attachment-path", dest="allow_send_attachment_path", default=None,
-                        help="Restrict outgoing attachment paths to this directory (and its subdirectories). "
+                        help="Comma-separated list of directories: outgoing attachments must stay inside one of them. "
                              "Env: EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH. Unset/empty = no restriction.")
+    parser.add_argument("--deny-send-attachment-path", dest="deny_send_attachment_path", default=None,
+                        help="Comma-separated list of paths that outgoing attachments must NOT resolve into. "
+                             "Takes precedence over the allow list. Env: EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH.")
     parser.add_argument("--attachment-cache-dir", dest="attachment_cache_dir", default=None,
                         help="Directory where received email attachments are saved (default: /tmp/email_mcp_attachments). "
                              "Env: EMAIL_MCP_ATTACHMENT_CACHE_DIR")
@@ -102,6 +105,9 @@ def load_config(args):
         "EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH": pick(
             args.allow_send_attachment_path, "EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH"
         ),
+        "EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH": pick(
+            args.deny_send_attachment_path, "EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH"
+        ),
         "EMAIL_MCP_ATTACHMENT_CACHE_DIR": pick(
             args.attachment_cache_dir, "EMAIL_MCP_ATTACHMENT_CACHE_DIR"
         ),
@@ -119,12 +125,31 @@ SMTP_SERVER = _config["SMTP_SERVER"]
 SMTP_USE_SSL = _config["SMTP_USE_SSL"]
 SMTP_PORT = _config["SMTP_PORT"]
 
-# Optional sandbox root for outgoing attachments. Empty/unset => no restriction.
-_raw_attachment_path = _config.get("EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH")
-ATTACHMENT_PATH_ROOT: Optional[Path] = None
-if _raw_attachment_path and str(_raw_attachment_path).strip():
-    ATTACHMENT_PATH_ROOT = Path(str(_raw_attachment_path).strip()).expanduser().resolve()
-    logging.info(f"Outgoing attachments restricted to: {ATTACHMENT_PATH_ROOT}")
+def _parse_path_list(raw: Optional[str]) -> List[Path]:
+    """Parse a comma-separated path list ("" / unset => empty list).
+
+    Entries are stripped, blanks are dropped, "~" is expanded and every entry is
+    canonicalised so it can be compared against a resolved attachment path.
+    """
+    if not raw:
+        return []
+    paths: List[Path] = []
+    for chunk in str(raw).split(","):
+        chunk = chunk.strip()
+        if not chunk:
+            continue
+        paths.append(Path(chunk).expanduser().resolve())
+    return paths
+
+
+# Optional allow/deny lists for outgoing attachments (comma-separated).
+# Both empty/unset => no restriction at all (backwards compatible default).
+ALLOW_SEND_ATTACHMENT_PATHS: List[Path] = _parse_path_list(_config.get("EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH"))
+DENY_SEND_ATTACHMENT_PATHS: List[Path] = _parse_path_list(_config.get("EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH"))
+if ALLOW_SEND_ATTACHMENT_PATHS:
+    logging.info("Outgoing attachments allowed inside: " + ", ".join(str(p) for p in ALLOW_SEND_ATTACHMENT_PATHS))
+if DENY_SEND_ATTACHMENT_PATHS:
+    logging.info("Outgoing attachments denied inside: " + ", ".join(str(p) for p in DENY_SEND_ATTACHMENT_PATHS))
 
 if _config["LOG_LEVEL"]:
     logging.getLogger().setLevel(_config["LOG_LEVEL"])
@@ -270,11 +295,12 @@ def _guess_mime_type(filename: str) -> tuple:
 
 
 def _resolve_attachment_path(file_path: str) -> Path:
-    """Resolve a caller-supplied attachment path and enforce the optional sandbox root.
+    """Resolve a caller-supplied attachment path and enforce the optional allow/deny lists.
 
-    When EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH is set, the canonical (symlink-resolved) path must
-    stay inside that directory, otherwise a ValueError is raised. When the variable is
-    unset or empty, any readable file path is accepted (default, backwards compatible).
+    The canonical (symlink-resolved) path is checked against the deny list first, so a
+    path that matches both lists is always rejected. It is then required to live inside
+    at least one allow-list entry. With both lists empty/unset, any readable file path
+    is accepted (default, backwards compatible).
     """
     if not isinstance(file_path, str) or not file_path.strip():
         raise ValueError("Attachment path must be a non-empty string.")
@@ -287,9 +313,17 @@ def _resolve_attachment_path(file_path: str) -> Path:
     except OSError as e:
         raise ValueError(f"Attachment path cannot be resolved: {file_path}") from e
 
-    if ATTACHMENT_PATH_ROOT is not None and not resolved.is_relative_to(ATTACHMENT_PATH_ROOT):
+    # Deny list wins over the allow list.
+    for denied in DENY_SEND_ATTACHMENT_PATHS:
+        if resolved.is_relative_to(denied):
+            raise ValueError(f"Attachment path is inside a denied path {denied}: {file_path}")
+
+    if ALLOW_SEND_ATTACHMENT_PATHS and not any(
+        resolved.is_relative_to(allowed) for allowed in ALLOW_SEND_ATTACHMENT_PATHS
+    ):
+        allowed_desc = ", ".join(str(p) for p in ALLOW_SEND_ATTACHMENT_PATHS)
         raise ValueError(
-            f"Attachment path is outside the allowed directory {ATTACHMENT_PATH_ROOT}: {file_path}"
+            f"Attachment path is outside the allowed directories [{allowed_desc}]: {file_path}"
         )
     return resolved
 

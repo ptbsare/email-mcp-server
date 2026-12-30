@@ -67,7 +67,8 @@ uv run main.py
 | `--smtp-port` | `SMTP_PORT` | | `587` | SMTP port (auto `465` if `--smtp-use-ssl`) |
 | `--smtp-use-ssl` | `SMTP_USE_SSL` | | `false` | Use SMTP_SSL (port 465) instead of STARTTLS |
 | `--log-level` | `LOG_LEVEL` | | `INFO` | Logging: `DEBUG` / `INFO` / `WARNING` / `ERROR` |
-| `--allow-send-attachment-path` | `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` | | — (unset) | Restrict outgoing attachment paths to this directory and its subdirectories. Unset/empty = no restriction |
+| `--allow-send-attachment-path` | `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` | | — (unset) | Comma-separated list of directories: outgoing attachments must resolve inside one of them. Unset/empty = no restriction |
+| `--deny-send-attachment-path` | `EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH` | | — (unset) | Comma-separated list of paths outgoing attachments must **not** resolve into. Takes precedence over the allow list |
 | `--attachment-cache-dir` | `EMAIL_MCP_ATTACHMENT_CACHE_DIR` | | `/tmp/email_mcp_attachments` | Directory where received email attachments are saved |
 
 ### Examples: Mixing Config Sources
@@ -201,7 +202,7 @@ Send a plain text email. Attachments: list of local file paths like `["/tmp/file
 | `toAddresses` | `list[str]` | ✅ | — | Recipients. Example: `["alice@example.com"]` |
 | `subject` | `str` | ✅ | — | Subject line |
 | `body` | `str` | ✅ | — | Plain text body |
-| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/report.pdf"]`. Restricted to `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` when that variable is set |
+| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/report.pdf"]`. Filtered by `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` / `EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH` when set |
 
 **Returns:** `{"status": "success"}`
 
@@ -225,7 +226,7 @@ Send an HTML email. Attachments: list of local file paths like `["/tmp/file.png"
 | `toAddresses` | `list[str]` | ✅ | — | Recipients. Example: `["alice@example.com"]` |
 | `subject` | `str` | ✅ | — | Subject line |
 | `body` | `str` | ✅ | — | HTML content. Example: `"<h1>Hi</h1><p>Hello!</p>"` |
-| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/chart.png"]`. Restricted to `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` when that variable is set |
+| `attachments` | `list[str]` | | `None` | Local file paths. Example: `["/tmp/chart.png"]`. Filtered by `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH` / `EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH` when set |
 
 **Returns:** `{"status": "success"}`
 
@@ -260,7 +261,7 @@ uv run main.py --help
 - **App Passwords:** If your email provider uses 2FA, generate an App Password for `EMAIL_PASS`
 - **Email IDs:** POP3 IDs are session-specific. Call `pollEmails()` before `getEmailsById()` or `deleteEmailsById()`
 - **Attachment Storage:** Received attachments are saved to `/tmp/email_mcp_attachments/<email_id>/` by default; override the root with `EMAIL_MCP_ATTACHMENT_CACHE_DIR=/path/to/dir` (or `--attachment-cache-dir`). Filenames from incoming emails are reduced to their basename, so an attachment can never be written outside that directory
-- **Outgoing Attachment Sandbox:** Set `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH=/path/to/dir` (or `--allow-send-attachment-path`) to reject any outgoing attachment whose canonical path is not inside that directory tree. Unset/empty keeps the default behaviour of accepting any readable local file path
+- **Outgoing Attachment Sandbox:** Both lists are comma-separated and compared against the canonical (`resolve()`d, symlinks followed) path. `EMAIL_MCP_ALLOW_SEND_ATTACHMENT_PATH=/data/attachments,/srv/reports` (or `--allow-send-attachment-path`) rejects any outgoing attachment that is not inside one of those directories. `EMAIL_MCP_DENY_SEND_ATTACHMENT_PATH=/home/me/.ssh,/etc` (or `--deny-send-attachment-path`) rejects anything inside those paths and **wins over the allow list** when a path matches both. Leaving both unset keeps the default behaviour of accepting any readable local file path
 - **Security:** Never commit your `.env` file — it's already in `.gitignore`
 - **Config Priority:** CLI args > environment variables > `.env` file
 
