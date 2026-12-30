@@ -1,3 +1,5 @@
 SETTINGS.md
 index.md
 email_mcp_server.egg-info/**
+__pycache__/
+*.py[cod]
